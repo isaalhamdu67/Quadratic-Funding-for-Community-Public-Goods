@@ -7,6 +7,11 @@
 (define-constant ERR_ROUND_ENDED (err u105))
 (define-constant ERR_INVALID_AMOUNT (err u106))
 
+(define-constant ERR_MILESTONE_NOT_FOUND (err u202))
+(define-constant ERR_ALREADY_COMPLETED (err u203))
+(define-constant ERR_INVALID_PERCENTAGE (err u204))
+(define-constant ERR_NO_FUNDS (err u205))
+
 (define-data-var total-matching-pool uint u0)
 (define-data-var current-round-id uint u0)
 (define-data-var round-end-height uint u0)
@@ -190,4 +195,91 @@
   (let ((project (unwrap! (map-get? projects { project-id: project-id }) (err u404))))
     (ok (calculate-matching (get contributor-count project) (get total-raised project)))
   )
+)
+
+
+(define-map project-milestones
+  { project-id: uint }
+  {
+    total-milestones: uint,
+    completed-milestones: uint,
+    total-locked: uint,
+    total-released: uint,
+    creator: principal
+  }
+)
+
+(define-map milestones
+  { project-id: uint, milestone-id: uint }
+  {
+    description: (string-ascii 100),
+    unlock-percentage: uint,
+    completed: bool,
+    completion-height: uint
+  }
+)
+
+(define-public (setup-milestones (project-id uint) (milestone-data (list 5 { desc: (string-ascii 100), pct: uint })))
+  (let (
+    (total-pct (fold + (map get-pct milestone-data) u0))
+  )
+    (asserts! (is-eq total-pct u100) ERR_INVALID_PERCENTAGE)
+    (map-set project-milestones
+      { project-id: project-id }
+      {
+        total-milestones: (len milestone-data),
+        completed-milestones: u0,
+        total-locked: u0,
+        total-released: u0,
+        creator: tx-sender
+      }
+    )
+    (ok (fold setup-milestone milestone-data { pid: project-id, mid: u0 }))
+  )
+)
+
+(define-private (get-pct (m { desc: (string-ascii 100), pct: uint }))
+  (get pct m)
+)
+
+(define-private (setup-milestone (m { desc: (string-ascii 100), pct: uint }) (state { pid: uint, mid: uint }))
+  (let ((new-mid (+ (get mid state) u1)))
+    (map-set milestones
+      { project-id: (get pid state), milestone-id: new-mid }
+      {
+        description: (get desc m),
+        unlock-percentage: (get pct m),
+        completed: false,
+        completion-height: u0
+      }
+    )
+    { pid: (get pid state), mid: new-mid }
+  )
+)
+
+(define-public (complete-milestone (project-id uint) (milestone-id uint))
+  (let (
+    (pm (unwrap! (map-get? project-milestones { project-id: project-id }) ERR_PROJECT_NOT_FOUND))
+    (m (unwrap! (map-get? milestones { project-id: project-id, milestone-id: milestone-id }) ERR_MILESTONE_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get creator pm)) ERR_UNAUTHORIZED)
+    (asserts! (not (get completed m)) ERR_ALREADY_COMPLETED)
+    (map-set milestones
+      { project-id: project-id, milestone-id: milestone-id }
+      (merge m { completed: true, completion-height: stacks-block-height })
+    )
+    (map-set project-milestones
+      { project-id: project-id }
+      (merge pm { completed-milestones: (+ (get completed-milestones pm) u1) })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-milestone-status (project-id uint) (milestone-id uint))
+  (map-get? milestones { project-id: project-id, milestone-id: milestone-id })
+)
+
+(define-read-only (get-project-milestone-info (project-id uint))
+  (map-get? project-milestones { project-id: project-id })
 )
