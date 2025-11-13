@@ -12,6 +12,10 @@
 (define-constant ERR_INVALID_PERCENTAGE (err u204))
 (define-constant ERR_NO_FUNDS (err u205))
 
+(define-constant REPUTATION_DECAY_RATE u5)
+(define-constant REPUTATION_MILESTONE_BONUS u100)
+(define-constant ERR_REPUTATION_NOT_FOUND (err u206))
+
 (define-data-var total-matching-pool uint u0)
 (define-data-var current-round-id uint u0)
 (define-data-var round-end-height uint u0)
@@ -282,4 +286,78 @@
 
 (define-read-only (get-project-milestone-info (project-id uint))
   (map-get? project-milestones { project-id: project-id })
+)
+
+(define-map project-reputation
+  { project-id: uint }
+  {
+    score: uint,
+    last-update-height: uint,
+    total-milestones-completed: uint,
+    on-time-completions: uint,
+    late-completions: uint
+  }
+)
+
+(define-private (calculate-decay (current-score uint) (blocks-elapsed uint))
+  (let ((decay-amount (/ (* blocks-elapsed REPUTATION_DECAY_RATE) u1000)))
+    (if (> decay-amount current-score)
+      u0
+      (- current-score decay-amount)
+    )
+  )
+)
+
+(define-public (update-reputation (project-id uint) (on-time bool))
+  (let (
+    (existing-rep (map-get? project-reputation { project-id: project-id }))
+    (base-rep (if (is-some existing-rep)
+                (unwrap-panic existing-rep)
+                { score: u0, last-update-height: stacks-block-height, total-milestones-completed: u0, on-time-completions: u0, late-completions: u0 }))
+    (blocks-elapsed (- stacks-block-height (get last-update-height base-rep)))
+    (decayed-score (calculate-decay (get score base-rep) blocks-elapsed))
+    (new-score (+ decayed-score REPUTATION_MILESTONE_BONUS))
+  )
+    (map-set project-reputation
+      { project-id: project-id }
+      {
+        score: new-score,
+        last-update-height: stacks-block-height,
+        total-milestones-completed: (+ (get total-milestones-completed base-rep) u1),
+        on-time-completions: (if on-time (+ (get on-time-completions base-rep) u1) (get on-time-completions base-rep)),
+        late-completions: (if on-time (get late-completions base-rep) (+ (get late-completions base-rep) u1))
+      }
+    )
+    (ok new-score)
+  )
+)
+
+(define-public (trigger-reputation-decay (project-id uint))
+  (let (
+    (rep (unwrap! (map-get? project-reputation { project-id: project-id }) ERR_REPUTATION_NOT_FOUND))
+    (blocks-elapsed (- stacks-block-height (get last-update-height rep)))
+    (decayed-score (calculate-decay (get score rep) blocks-elapsed))
+  )
+    (map-set project-reputation
+      { project-id: project-id }
+      (merge rep { score: decayed-score, last-update-height: stacks-block-height })
+    )
+    (ok decayed-score)
+  )
+)
+
+(define-read-only (get-reputation (project-id uint))
+  (let (
+    (rep (unwrap! (map-get? project-reputation { project-id: project-id }) ERR_REPUTATION_NOT_FOUND))
+    (blocks-elapsed (- stacks-block-height (get last-update-height rep)))
+    (current-score (calculate-decay (get score rep) blocks-elapsed))
+  )
+    (ok {
+      current-score: current-score,
+      total-completed: (get total-milestones-completed rep),
+      on-time-rate: (if (> (get total-milestones-completed rep) u0)
+                      (/ (* (get on-time-completions rep) u100) (get total-milestones-completed rep))
+                      u0)
+    })
+  )
 )
